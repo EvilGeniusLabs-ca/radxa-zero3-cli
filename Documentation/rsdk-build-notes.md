@@ -184,11 +184,18 @@ All from `radxa-repo.github.io/bookworm`: `aic8800-firmware` + `aic8800-sdio-dkm
 `aic8800_bsp_sdio.ko`, `aic8800_fdrv_sdio.ko`, **`aic8800_btlpm_sdio.ko`** (BT). Plus
 `rsetup-config-aic8800-ttys1` (BT `hciattach@ttyS1` units) and `radxa-system-config-aic8800-sdio-dkms`.
 
-### Still unproven (needs hardware)
+### VALIDATED ON HARDWARE (2026-06-22)
 
-On-device boot: unattended boot over serial, `wlan0` (`iw dev`), `hci0` UART UP RUNNING
-(`hciconfig -a`, `bluetoothctl show`, `rsetup-hciattach@ttyS1` active), eMMC `mmcblk0`.
-Plus: compress `output.img` → `.img.xz`; pin `eglrdsk`; wire `build.sh` + CI to this flow.
+Image flashed and booted on a real Radxa Zero 3W: **Bluetooth, Wi-Fi, and eMMC all work,
+no issues.** Boots unattended (boot fix holds). The keystone is proven end-to-end — the
+discontinued CLI image is rebuilt and working.
+
+### Remaining (path to public release)
+
+Compress `output.img` → `.img.xz`; pin `eglrdsk` to a commit; wire `build/build.sh` + the CI
+`build:image` job to the proven devcontainer flow; write release notes; decide `eglrdsk`
+visibility (private fork blocks community reproducibility). Optional cleanup: drop the `cat`
+logging in the `cli.libjsonnet` boot hook now that the variable names are confirmed.
 
 ## Why Radxa dropped the CLI image — now a known quantity
 

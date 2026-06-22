@@ -1,9 +1,9 @@
 # rsdk Build Notes — research findings (2026-06-22)
 
 Pre-build research done from the Windows session before the first hands-on `rsdk`
-run on EvilGenius. Everything below was gathered from docs/repos via web research —
+run on Beelink. Everything below was gathered from docs/repos via web research —
 **validated facts** are confirmed against authoritative sources; **to confirm on
-EvilGenius** items still need eyes on the real SDK source. Sources listed at the end.
+Beelink** items still need eyes on the real SDK source. Sources listed at the end.
 
 ## Validated rsdk flow
 
@@ -53,6 +53,97 @@ build KDE-then-strip (fat intermediate, fights "lean from the start").
 Implication: `build.sh` and CI clone **our fork/pin of rsdk**, not stock upstream —
 a fork also makes CI reproducible (stock `main` drifts).
 
+### Recon on Beelink (2026-06-22): how editions resolve (mechanism for option 2)
+
+Read the actual SDK source (rsdk HEAD `6e6a42b`) to map the edition machinery we'll
+author against. This is the recon step — NOT a green light to ship stock `cli`.
+
+- `src/share/rsdk/build/mod/packages.libjsonnet` dispatches `edition` → package set
+  **by name** (`cli`/`kde`/`xfce`/`sway`/`i3`/`core`/`gnome`), each called with `product`
+  as an argument. Editions are global functions, not per-product manifests.
+- `mod/packages/cli.libjsonnet` is literally just `base_packages(...)` — the lean base,
+  parametrized by `product` + `vendor_packages`. `kde.libjsonnet` = base + the desktop
+  category layer. So the kde-vs-cli delta lives in the package **categories**
+  (`mod/packages/categories/{base,core,desktop}.libjsonnet`), which is where our tuning goes.
+- Board hardware (BSP) enters via `vendor_packages`, keyed by **product**, independent of
+  edition. `kde` already builds for radxa-zero3, so the BSP is available to our cli edition.
+- Precedent for the *shape*: `rock-3c` is our exact twin (rk3566, kde-only); `radxa-rk3528`,
+  `radxa-cm5-io`, `rock-5c`, `rock-5d` ship `["kde","cli"]`. 13 products list `cli`.
+
+**Decision stands = option 2.** Flipping `supported_edition` to build the stock `cli`
+as-is is option 1 and is explicitly rejected (`guidance.txt`): that stock/discontinued
+image is what we're REPLACING, so "build it and see if it boots" is not a milestone.
+
+**Deliverable:** OUR tuned `cli` edition for rk3566 — authored package-category jsonnet
+(tune `base`/`core` categories for the Zero 3 headless target), built against a
+**forked/pinned rsdk**, with the U-Boot serial-menu fix (prompt/timeout=`0` + `u-boot-update`)
+baked in. Use `rsdk build --dry-run` to confirm OUR edition resolves before any full build.
+
+### Category map + authoring surface (the kde-vs-cli delta)
+
+The edition layering, confirmed from source:
+
+```text
+core.libjsonnet   = boot foundation: init/sudo/login, kernel-install essential-hook
+                    (task-<product>, linux-image, systemd-boot), radxa-firmware/udev,
+                    ssh, bluetooth, NetworkManager, wpasupplicant, rsetup-config-first-boot
+base.libjsonnet   = core + headless userland: curl/htop/vim/tmux/samba, firmware-iwlwifi/
+                    firmware-linux, pipewire-audio, gpiod/i2c-tools/spi-tools,
+                    radxa-otgutils, libmraa, *-terminfo            <- stock `cli` stops here
+desktop.libjsonnet= base + GUI: mesa/vulkan/gstreamer/plymouth/firefox/cups/xdg/maliit
+kde.libjsonnet    = desktop + KDE app list + gdm                  <- only edition wired for zero3
+```
+
+- **kde − cli = the whole desktop + KDE + gdm layer.** Our cli target is `core`+`base`.
+- **AIC8800 Wi-Fi/BT is edition-independent** — pulled by the BSP via core's kernel-install
+  hook (`task-radxa-zero3` + `radxa-firmware`). cli gets it for free.
+- **Keep our tuning board-scoped.** Editing `base`/`core` raw hits every product+edition
+  (kde inherits `base`). Guard rk3566-specific deltas with `product_soc_array(product)` —
+  the same pattern `kde.libjsonnet` uses to special-case a733.
+- **Boot fix is a hook, not a package.** The U-Boot serial-menu fix edits
+  `/usr/share/u-boot-menu/conf.d/radxa.conf` (prompt/timeout=`0`) + `u-boot-update`; bake it
+  as a customize-hook in our edition (and ensure it survives `apt upgrade`).
+
+### Decisions made / open
+
+1. **Fork location — DECIDED (2026-06-22):** GitLab `eg-projects/rsdk` (same host as origin),
+   pinned to a commit. `build.sh`/CI clone *that*, not stock upstream. Stock pin to base off:
+   rsdk HEAD `6e6a42b`. The empty GitLab project must be created (web UI / token) before the
+   first push — no `glab` on Beelink yet.
+2. **Author in-place vs. dedicated edition name? — DECIDED.** Keep edition name `cli`; the
+   rk3566 tuning lives as a `product_soc_array(product)`-guarded delta in
+   `mod/packages/cli.libjsonnet` (cli-only AND board-scoped — won't touch `kde`, which also
+   pulls `base`). A `--dry-run` here inspects the *resolved manifest* — legitimate recon,
+   NOT the rejected "build the old cli and boot it" milestone.
+
+### Local changes authored (2026-06-22, branch `zero3-cli` in `~/Projects/eglrdsk`)
+
+Fork remote `eglrdsk` → `https://gitlab.evilgeniuslabs.ca/eg-projects/eglrdsk.git` (project
+created). `origin` still = stock upstream (for rebasing). Branch `zero3-cli` off `6e6a42b`.
+Two files changed (`node_modules` gitignored; incidental `package-lock.json` churn reverted):
+
+- `src/share/rsdk/configs/products.json` — radxa-zero3 `supported_edition` → `["kde","cli"]`.
+- `src/share/rsdk/build/mod/packages/cli.libjsonnet` — keeps stock `base_packages`, adds an
+  rk3566-guarded block: a `customize-hooks` boot fix that sets `U_BOOT_PROMPT`/`U_BOOT_TIMEOUT`
+  to `0` in `/usr/share/u-boot-menu/conf.d/radxa.conf` (rootfs.jsonnet's later `u-boot-update`
+  regenerates `extlinux.conf`). No package trims yet — lean stock base first, trim after a
+  verified boot.
+
+**VERIFY-ON-FIRST-BUILD:** the hook `cat`s radxa.conf before/after so the first real build
+confirms the actual variable names (research said "prompt/timeout"; exact var names in the
+Radxa conf are unconfirmed). If they differ, adjust the `sed`/`grep` vars and drop the logging.
+
+**Not yet:** committed/pushed; `rsdk devcon up` (container pull); `rsdk build --dry-run
+radxa-zero3 bookworm cli`.
+
+### Toolchain ready on Beelink (2026-06-22)
+
+`~/Projects/eglrdsk` cloned (HEAD `6e6a42b`, submodules in). `qemu-user-static`+`binfmt-support` installed.
+`npm install @devcontainers/cli` done (devcontainer 0.72.0). `rsdk` runs from
+`~/Projects/eglrdsk/src/bin/rsdk` after `export PATH="$PWD/src/bin:$PWD/node_modules/.bin:$PATH"` (re-export
+per shell). **Not yet done:** `rsdk devcon up` (pulls the build container image — large) — the
+gate before any `--dry-run`/build.
+
 ## Why Radxa dropped the CLI image — now a known quantity
 
 - **Policy:** Radxa now officially supports only the Desktop image for most boards; other variants were "AS-IS" and are no longer provided ("build it yourself").
@@ -61,7 +152,7 @@ a fork also makes CI reproducible (stock `main` drifts).
   - **Fix:** in `/usr/share/u-boot-menu/conf.d/radxa.conf` set prompt/timeout to `0` (defaults `1`/`10`), run `u-boot-update`, verify `/boot/extlinux/extlinux.conf`. Must be **baked into our cli edition** (and survive `apt upgrade`, which can reset it).
 - **Verdict:** "didn't have resources to maintain CLI" holds; "couldn't solve easily" does not — AqualinkD fixed it in a config file and shipped a booting Zero 3. Low project risk. **Residual unknown:** two issues closed "not planned" and their comment threads weren't machine-readable, so a second cause isn't ruled out. If first flash hangs, the serial/menu config is the first thing to check.
 
-## First tasks on EvilGenius (hands-on, to confirm before authoring)
+## First tasks on Beelink (hands-on, to confirm before authoring)
 
 1. `git clone --recurse-submodules https://github.com/RadxaOS-SDK/rsdk.git`; read how `kde` is defined for `radxa-zero3` and how `cli` is defined for a board that has it (Allwinner / Rock 5B). Map the real edition delta.
 2. Confirm whether adding `"cli"` to `radxa-zero3`'s `supported_edition` + the right package categories is sufficient, or more wiring is needed.

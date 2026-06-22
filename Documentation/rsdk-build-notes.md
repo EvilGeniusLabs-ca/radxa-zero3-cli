@@ -141,8 +141,54 @@ radxa-zero3 bookworm cli`.
 `~/Projects/eglrdsk` cloned (HEAD `6e6a42b`, submodules in). `qemu-user-static`+`binfmt-support` installed.
 `npm install @devcontainers/cli` done (devcontainer 0.72.0). `rsdk` runs from
 `~/Projects/eglrdsk/src/bin/rsdk` after `export PATH="$PWD/src/bin:$PWD/node_modules/.bin:$PATH"` (re-export
-per shell). **Not yet done:** `rsdk devcon up` (pulls the build container image — large) — the
-gate before any `--dry-run`/build.
+per shell).
+
+## First build: SUCCESS (2026-06-22)
+
+Full `radxa-zero3 bookworm cli` image built clean in **39m16s** →
+`out/radxa-zero3_bookworm_cli/output.img` (4.3 GB; `out/` is gitignored).
+
+### The proven build flow (the skeleton `build.sh` is wrong — it implies a host build)
+
+rsdk builds run **inside its devcontainer**, not on the host (the host has no `jsonnet`/
+`bdebstrap`). The real, working sequence on Beelink:
+
+```bash
+cd ~/Projects/eglrdsk
+export PATH="$PWD/src/bin:$PWD/node_modules/.bin:$PATH"   # host rsdk + devcontainer cli
+rsdk devcon up            # builds + STARTS the container; stays attached in this shell to
+                          #   hold it alive (keep-alive sleep loop) — do NOT Ctrl-C it
+# in a SECOND shell/tmux window:
+rsdk devcon exec          # = devcontainer exec ... bash  -> shell inside the container
+devenv shell              # activate the Nix toolchain (first run builds it, ~minutes)
+rsdk setup && make devcontainer_setup   # ONE-TIME per container: installs bdebstrap/
+                          #   mmdebstrap/qemu-user-static + arm64 cross deps.
+                          #   `rsdk devcon up` does NOT do this; postCreateCommand didn't run.
+rsdk build --dry-run radxa-zero3 bookworm cli   # cheap: renders jsonnet only
+rsdk build radxa-zero3 bookworm cli             # full build (~40 min)
+```
+
+Gotchas burned in: `rsdk shell` ≠ entering the container (it's host-side `devenv shell`);
+the devenv prompt is `❯` not `$`; the build uses `sudo bdebstrap` then a guestfs `build-image`.
+
+### Boot fix CONFIRMED (closes the VERIFY-ON-FIRST-BUILD item)
+
+The hook's `radxa.conf` dump proved the variable names were exactly as predicted:
+`U_BOOT_PROMPT=1` / `U_BOOT_TIMEOUT=10` → rewritten to `"0"` / `"0"`. The fix works; the
+`cat` logging in `cli.libjsonnet` can be dropped in a later cleanup.
+
+### Wireless PROVEN at build time (Zero 3W, AIC8800D80)
+
+All from `radxa-repo.github.io/bookworm`: `aic8800-firmware` + `aic8800-sdio-dkms`
+(5.0+git20260123) installed and the **DKMS modules built** against the BSP kernel —
+`aic8800_bsp_sdio.ko`, `aic8800_fdrv_sdio.ko`, **`aic8800_btlpm_sdio.ko`** (BT). Plus
+`rsetup-config-aic8800-ttys1` (BT `hciattach@ttyS1` units) and `radxa-system-config-aic8800-sdio-dkms`.
+
+### Still unproven (needs hardware)
+
+On-device boot: unattended boot over serial, `wlan0` (`iw dev`), `hci0` UART UP RUNNING
+(`hciconfig -a`, `bluetoothctl show`, `rsetup-hciattach@ttyS1` active), eMMC `mmcblk0`.
+Plus: compress `output.img` → `.img.xz`; pin `eglrdsk`; wire `build.sh` + CI to this flow.
 
 ## Why Radxa dropped the CLI image — now a known quantity
 

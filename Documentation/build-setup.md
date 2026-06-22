@@ -1,0 +1,109 @@
+# Build Setup and the `eglrdsk` Fork
+
+How the Radxa Zero 3 CLI image gets built, why it depends on a second repository,
+and what has been done so far. Read this alongside `rsdk-build-notes.md`, which holds
+the deeper research and the rsdk source-code recon.
+
+## Two repositories, two jobs
+
+The build is split across two repos on purpose:
+
+| Repo | Role | Remote |
+| --- | --- | --- |
+| **radxa-zero3-cli** (this one) | The image-builder: `build/build.sh`, the CI pipeline, release notes, generic `customize-hooks/`, and docs. Public, MIT. | `gitlab.evilgeniuslabs.ca/eg-projects/radxa-zero3-cli` |
+| **eglrdsk** | Our fork of Radxa's `rsdk` SDK, carrying the `cli` edition we authored for the Zero 3. | `gitlab.evilgeniuslabs.ca/eg-projects/eglrdsk` |
+
+This repo never vendors a copy of the SDK. It *points at* `eglrdsk`: `build.sh` and the
+CI `build:image` job clone `eglrdsk` at a pinned commit and run the build from there.
+
+## Why `eglrdsk` is required
+
+The fork is not a convenience; the build cannot work without it. Three reasons:
+
+1. **`cli` is not a stock edition for `radxa-zero3`.** Upstream rsdk lists only
+   `["kde"]` for this board in `products.json`, so `rsdk build radxa-zero3 bookworm cli`
+   is rejected outright. Radxa discontinued the CLI image, and that decision is baked into
+   the upstream SDK config. To build a CLI image at all we have to add the edition
+   ourselves, which means editing rsdk — i.e. a fork.
+
+2. **The boot fix has to live inside the edition.** The discontinued CLI image hung at
+   boot because U-Boot forced an interactive serial-menu selection over UART2 on a headless
+   board. The fix (set `U_BOOT_PROMPT`/`U_BOOT_TIMEOUT` to `0` and let `u-boot-update`
+   regenerate `extlinux.conf`) is a rootfs customize-hook that has to run during the rsdk
+   build. It belongs in the edition definition, which only exists in the fork.
+
+3. **Reproducibility.** Stock rsdk `main` drifts with every upstream push, so an unpinned
+   build is not repeatable. Pinning `eglrdsk` to a known commit means a tag built today and
+   the same tag rebuilt in six months produce the same image.
+
+In short: the CLI edition and its boot fix are *our* additions to the SDK, and CI needs a
+stable, pinned source for them. `eglrdsk` is that source.
+
+## What lives in `eglrdsk`
+
+Forked from upstream rsdk at commit `6e6a42b`, on branch `zero3-cli`. Two files changed
+from stock:
+
+- `src/share/rsdk/configs/products.json` — adds `"cli"` to `radxa-zero3`'s
+  `supported_edition` (now `["kde", "cli"]`).
+- `src/share/rsdk/build/mod/packages/cli.libjsonnet` — keeps the stock lean `base_packages`
+  set and adds an rk3566-guarded block. The guard (`product_soc_array(product)`) keeps the
+  change scoped to this SoC so it never leaks into other products or the `kde` edition. The
+  block carries the U-Boot serial-menu boot fix as a `customize-hook`.
+
+`origin` in the fork still points at upstream rsdk so we can pull future fixes and rebase;
+`eglrdsk` is the push remote for our branch.
+
+## How a build resolves the fork
+
+The intended flow (still being locked into `build.sh` and CI):
+
+```bash
+git clone --recurse-submodules <eglrdsk-url> eglrdsk
+cd eglrdsk
+git checkout <pinned-commit>          # not a moving branch
+npm install @devcontainers/cli
+export PATH="$PWD/src/bin:$PWD/node_modules/.bin:$PATH"
+rsdk devcon up
+rsdk build radxa-zero3 bookworm cli   # output: out/radxa-zero3_bookworm_cli/output.img
+# then compress output.img -> .img.xz for the CI artifact
+```
+
+`build.sh` today is a deliberate failing stub that still references stock upstream; pointing
+it at `eglrdsk` and locking the exact commands is part of the remaining work below.
+
+## Progress so far (2026-06-22, Beelink)
+
+Hands-on work happens on the Beelink Linux box. Done:
+
+- Toolchain installed: Docker, npm/node, `qemu-user-static` + `binfmt-support`,
+  `@devcontainers/cli` 0.72.0.
+- rsdk cloned to `~/Projects/eglrdsk`, fork remote added, branch `zero3-cli` created off
+  upstream `6e6a42b`.
+- Recon of the rsdk edition machinery (how `cli`/`kde` resolve, the kde-vs-cli package
+  delta, where the boot fix has to go). Full detail in `rsdk-build-notes.md`.
+- Authored the `cli` edition: the two `eglrdsk` file changes above, committed (`b9a48b2`)
+  and pushed to `eglrdsk` `zero3-cli`.
+- Documented the recon and plan here and in `rsdk-build-notes.md`, committed (`7aef5d2`)
+  and pushed to `radxa-zero3-cli` `main`.
+
+## Remaining work
+
+- `rsdk devcon up`, then `rsdk build --dry-run radxa-zero3 bookworm cli` to confirm the
+  edition resolves before a full multi-hour build.
+- First full build, then flash and validate on hardware: `lsblk` (eMMC `mmcblk0` with
+  `boot0`/`boot1`) and `hciconfig hci0` (UP RUNNING), and confirm the board boots unattended
+  (the boot fix worked).
+- **Verify-on-first-build:** the boot-fix hook logs `radxa.conf` before/after so the first
+  real build confirms the actual variable names in that file. Adjust if they differ, then
+  drop the logging.
+- Pin `eglrdsk` to a specific commit and point `build/build.sh` and the CI `build:image` job
+  at the fork instead of stock upstream.
+
+## Open question: fork visibility
+
+`eglrdsk` is currently a private GitLab repo. CI on the same GitLab can clone it, but the
+public GitHub mirror of this project would reference a source that outside contributors and
+donors cannot reach, so they could not reproduce the build themselves. Before the first
+public release, decide whether `eglrdsk` should also be published (e.g. mirrored to GitHub)
+so the donationware image is genuinely buildable by the community.

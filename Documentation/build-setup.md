@@ -54,6 +54,23 @@ from stock:
 `origin` in the fork still points at upstream rsdk so we can pull future fixes and rebase;
 `eglrdsk` is the push remote for our branch.
 
+## Hardware that must work out of the box
+
+These are hard requirements for the image, not nice-to-haves. The `cli` edition pins
+them so the kde-to-cli edition delta can never silently drop them:
+
+- **Wi-Fi and Bluetooth (Zero 3W, AIC8800D80).** Wi-Fi is SDIO; Bluetooth is UART on
+  `ttyS1`. The driver is the out-of-tree DKMS pair `aic8800_bsp` + `aic8800_fdrv`, and BT
+  only comes up because `rsetup` ships systemd units that reset the radio and run
+  `hciattach` on `ttyS1`. The edition pins `aic8800-firmware`, `aic8800-sdio-dkms`,
+  `rsetup-config-aic8800-ttys1`, and `bluez`. The full vendor-stack analysis is in
+  `bluetooth-provisioning.md`.
+- **eMMC install + central config tool.** `rsetup` is Radxa's equivalent of
+  `armbian-config` and is also the in-image eMMC installer. It plus `radxa-bootutils` come
+  from `core`, inherited by `cli`.
+- **Ethernet (Zero 3E).** The `radxa-zero3` product covers the 3E, whose networking is
+  wired Ethernet from the BSP kernel; nothing edition-specific needed.
+
 ## How a build resolves the fork
 
 The intended flow (still being locked into `build.sh` and CI):
@@ -91,9 +108,14 @@ Hands-on work happens on the Beelink Linux box. Done:
 
 - `rsdk devcon up`, then `rsdk build --dry-run radxa-zero3 bookworm cli` to confirm the
   edition resolves before a full multi-hour build.
-- First full build, then flash and validate on hardware: `lsblk` (eMMC `mmcblk0` with
-  `boot0`/`boot1`) and `hciconfig hci0` (UP RUNNING), and confirm the board boots unattended
-  (the boot fix worked).
+- First full build, then flash and validate on hardware:
+  - Boots unattended over serial (the boot fix worked, no U-Boot menu hang).
+  - eMMC present: `lsblk` shows `mmcblk0` with `boot0`/`boot1`; `rsetup` can install to it.
+  - Wi-Fi: `iw dev` shows `wlan0`; the `aic8800` modules are loaded.
+  - Bluetooth: `hciconfig -a` shows `hci0` Bus: UART, UP RUNNING; `bluetoothctl show` lists
+    a powered controller; `rsetup-hciattach@ttyS1.service` is active.
+  - If wireless is missing, the precise fix is already pinned in the edition — confirm those
+    packages actually installed (DKMS built against the BSP kernel; see issue notes).
 - **Verify-on-first-build:** the boot-fix hook logs `radxa.conf` before/after so the first
   real build confirms the actual variable names in that file. Adjust if they differ, then
   drop the logging.

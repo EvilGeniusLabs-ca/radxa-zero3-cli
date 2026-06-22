@@ -122,10 +122,19 @@ Hands-on work happens on the Beelink Linux box. Done:
 - Pin `eglrdsk` to a specific commit and point `build/build.sh` and the CI `build:image` job
   at the fork instead of stock upstream.
 
-## Open question: fork visibility
+## Fork visibility — resolved: `eglrdsk` is public
 
-`eglrdsk` is currently a private GitLab repo. CI on the same GitLab can clone it, but the
-public GitHub mirror of this project would reference a source that outside contributors and
-donors cannot reach, so they could not reproduce the build themselves. Before the first
-public release, decide whether `eglrdsk` should also be published (e.g. mirrored to GitHub)
-so the donationware image is genuinely buildable by the community.
+rsdk is **GPLv3**, so our `eglrdsk` fork is GPLv3 too. Because we distribute images built
+from it (public donationware), GPLv3 requires the corresponding modified source to be
+available — so `eglrdsk` is published, not private. This also means the community can
+actually reproduce the build. The fork retains the verbatim GPLv3 `LICENSE`; our changes are
+additions to existing GPL-licensed files. (This `radxa-zero3-cli` repo stays MIT — it invokes
+rsdk rather than including its code.)
+
+To set GitLab project visibility: **Settings → General → Visibility → Public**. Optionally
+mirror to GitHub alongside this project so the source is reachable from the public release.
+
+## Scope: Bookworm for now
+
+Debian **Bookworm** CLI is the active and only target for the time being; **Trixie is
+deferred**. Keep the edition and docs focused on bookworm until that changes.

@@ -17,3 +17,6 @@ rsdk/
 Thumbs.db
 *.swp
 *~
+
+# Local session context (internal) — keep out of the public repo
+CLAUDE.md

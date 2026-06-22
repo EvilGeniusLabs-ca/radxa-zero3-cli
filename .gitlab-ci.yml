@@ -1,0 +1,97 @@
+# radxa-zero3-cli release-build pipeline.
+#
+# Trigger: push a tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`).
+# Builds the Radxa Zero 3 Debian CLI image with rsdk, exposes it as a GitLab CI
+# artifact, and (on the manual release:github job) publishes it to the public
+# GitHub repo's Releases.
+#
+# Adapted from the Thermalith pipeline (same GitHub-publish mechanism). Branch
+# pushes build nothing — everything is tag-gated.
+#
+# !! SKELETON: the build:image job's rsdk invocation is NOT yet validated. Prove
+#    the exact rsdk command + output path with a manual local build (build/build.sh)
+#    first, then fill it in here. The job intentionally fails until implemented.
+
+workflow:
+  rules:
+    - if: '$CI_COMMIT_TAG'
+
+stages:
+  - build
+  - release
+
+# --- Build the CLI image with rsdk -------------------------------------------
+# rsdk uses devcontainers/Docker, so this needs the privileged Docker runner.
+build:image:
+  stage: build
+  tags:
+    - docker-privileged          # TODO: set to the actual privileged runner tag
+  rules:
+    - if: '$CI_COMMIT_TAG'
+  variables:
+    PRODUCT: "radxa-zero3"
+    SUITE: "bookworm"            # bookworm now; trixie later
+    EDITION: "cli"
+  script:
+    # TODO: replace with the validated rsdk build flow (mirror build/build.sh once proven):
+    #   git clone --recurse-submodules https://github.com/RadxaOS-SDK/rsdk.git
+    #   cd rsdk && rsdk devcon up && rsdk shell -c "rsdk build $PRODUCT $SUITE $EDITION"
+    #   move the produced .img.xz into ../artifacts/
+    - echo "TODO: implement rsdk build for $PRODUCT $SUITE $EDITION (see build/build.sh)"
+    - exit 1
+  artifacts:
+    name: "radxa-zero3-$EDITION-$SUITE-$CI_COMMIT_TAG"
+    paths:
+      - artifacts/*.img.xz
+    expire_in: 90 days
+
+# --- Publish a GitHub release (on demand) ------------------------------------
+# Reuses the Thermalith publish mechanism: one-way source mirror + gh release.
+# PREREQUISITE: GITHUB_PAT (fine-grained PAT, Contents: write on GH_REPO) set as a
+# masked + protected CI variable. If the variable is Protected, protect the release
+# tags too (e.g. v*) or the token won't be injected.
+release:github:
+  stage: release
+  image: alpine:latest
+  rules:
+    - if: '$CI_COMMIT_TAG'
+      when: manual
+  needs:
+    - job: build:image
+      artifacts: true
+  variables:
+    GH_REPO: "EvilGeniusLabs-ca/radxa-zero3-cli"
+    GIT_DEPTH: 0                 # full clone so the source mirror carries real history
+  before_script:
+    - apk add --no-cache github-cli git
+  script:
+    - |
+      set -e
+      export GH_TOKEN="$GITHUB_PAT"
+      if [ -z "$GITHUB_PAT" ]; then
+        echo "ERROR: GITHUB_PAT is empty. Set it (masked) in Settings > CI/CD > Variables with"
+        echo "Contents: write on $GH_REPO. If Protected, protect the release tags (e.g. v*) too."
+        exit 1
+      fi
+      # One-way source mirror to GitHub (GitLab is source of truth; token URL never echoed).
+      GH_PUSH_URL="https://x-access-token:${GITHUB_PAT}@github.com/${GH_REPO}.git"
+      echo "Mirroring source + ${CI_COMMIT_TAG} to ${GH_REPO}"
+      git push --force "$GH_PUSH_URL" "HEAD:refs/heads/main"
+      git push --force "$GH_PUSH_URL" "refs/tags/${CI_COMMIT_TAG}"
+      NOTES="Documentation/releases/${CI_COMMIT_TAG}.md"
+      [ -f "$NOTES" ] || { echo "Missing release notes: $NOTES"; exit 1; }
+      TITLE=$(awk -F':[[:space:]]*' '/^title:/{print $2; exit}' "$NOTES")
+      PRERELEASE=$(awk -F':[[:space:]]*' '/^prerelease:/{print tolower($2); exit}' "$NOTES")
+      awk 'BEGIN{n=0} /^---[[:space:]]*$/{n++; next} n>=2{print}' "$NOTES" > body.md
+      [ -n "$TITLE" ] || TITLE="$CI_COMMIT_TAG"
+      PREFLAG=""
+      if [ "$PRERELEASE" = "true" ]; then PREFLAG="--prerelease"; fi
+      ASSETS=$(find artifacts -type f -name '*.img.xz' 2>/dev/null)
+      echo "Publishing $CI_COMMIT_TAG to $GH_REPO (prerelease=${PRERELEASE:-false})"
+      echo "Assets:"; echo "$ASSETS"
+      if gh release view "$CI_COMMIT_TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+        gh release edit "$CI_COMMIT_TAG" --repo "$GH_REPO" --title "$TITLE" --notes-file body.md $PREFLAG
+        gh release upload "$CI_COMMIT_TAG" --repo "$GH_REPO" --clobber $ASSETS
+      else
+        gh release create "$CI_COMMIT_TAG" --repo "$GH_REPO" --title "$TITLE" --notes-file body.md $PREFLAG $ASSETS
+      fi

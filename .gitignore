@@ -1,0 +1,19 @@
+# Built images and build outputs
+*.img
+*.img.xz
+*.img.gz
+*.img.zip
+artifacts/
+out/
+build-output/
+
+# rsdk / devcontainer / node tooling
+node_modules/
+.rsdk/
+rsdk/
+
+# OS / editor cruft
+.DS_Store
+Thumbs.db
+*.swp
+*~

@@ -8,9 +8,9 @@
 # Adapted from the Thermalith pipeline (same GitHub-publish mechanism). Branch
 # pushes build nothing — everything is tag-gated.
 #
-# !! SKELETON: the build:image job's rsdk invocation is NOT yet validated. Prove
-#    the exact rsdk command + output path with a manual local build (build/build.sh)
-#    first, then fill it in here. The job intentionally fails until implemented.
+# build:image runs build/build.sh (proven non-interactive rsdk devcontainer flow).
+# The runner must provide privileged Docker; the first run on a fresh runner pulls a
+# Nix toolchain and takes a while. Confirm against a real pipeline run on first tag.
 
 workflow:
   rules:
@@ -32,13 +32,14 @@ build:image:
     PRODUCT: "radxa-zero3"
     SUITE: "bookworm"            # bookworm now; trixie later
     EDITION: "cli"
+    # Pinned GPLv3 rsdk fork the build is cut from (hardware-validated). Bump to advance.
+    EGLRDSK_REF: "07c43c1"
+  # The runner must provide Docker (rsdk drives builds through devcontainers), plus git,
+  # npm and xz. build/build.sh clones the pinned eglrdsk fork, brings the devcontainer up,
+  # builds inside it, and writes artifacts/*.img.xz. First run pulls a Nix toolchain (slow).
   script:
-    # TODO: replace with the validated rsdk build flow (mirror build/build.sh once proven):
-    #   git clone --recurse-submodules https://github.com/RadxaOS-SDK/rsdk.git
-    #   cd rsdk && rsdk devcon up && rsdk shell -c "rsdk build $PRODUCT $SUITE $EDITION"
-    #   move the produced .img.xz into ../artifacts/
-    - echo "TODO: implement rsdk build for $PRODUCT $SUITE $EDITION (see build/build.sh)"
-    - exit 1
+    - command -v git npm docker xz >/dev/null || (apt-get update && apt-get install -y git npm docker.io xz-utils)
+    - bash build/build.sh
   artifacts:
     name: "radxa-zero3-$EDITION-$SUITE-$CI_COMMIT_TAG"
     paths:

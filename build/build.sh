@@ -15,8 +15,9 @@ PRODUCT="${PRODUCT:-radxa-zero3}"
 SUITE="${SUITE:-bookworm}"        # bookworm only for now; trixie later
 EDITION="${EDITION:-cli}"
 
-# Pinned GPLv3 fork of rsdk. Bump EGLRDSK_REF to move the build forward.
-EGLRDSK_URL="${EGLRDSK_URL:-https://gitlab.evilgeniuslabs.ca/eg-projects/eglrdsk.git}"
+# Pinned GPLv3 fork of rsdk (public GitHub mirror — anonymous clone, also the GPLv3
+# source for distributed images). Bump EGLRDSK_REF to move the build forward.
+EGLRDSK_URL="${EGLRDSK_URL:-https://github.com/EvilGeniusLabs-ca/eglrdsk.git}"
 EGLRDSK_REF="${EGLRDSK_REF:-07c43c1}"   # zero3-cli @ AIC8800 pin; hardware-validated 2026-06-22
 EGLRDSK_DIR="${EGLRDSK_DIR:-$PWD/eglrdsk}"   # fresh checkout by default; point at an existing clone to reuse
 ARTIFACTS="${ARTIFACTS:-$PWD/artifacts}"

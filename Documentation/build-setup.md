@@ -11,10 +11,11 @@ The build is split across two repos on purpose:
 | Repo | Role | Remote |
 | --- | --- | --- |
 | **radxa-zero3-cli** (this one) | The image-builder: `build/build.sh`, the CI pipeline, release notes, generic `customize-hooks/`, and docs. Public, MIT. | `gitlab.evilgeniuslabs.ca/eg-projects/radxa-zero3-cli` |
-| **eglrdsk** | Our fork of Radxa's `rsdk` SDK, carrying the `cli` edition we authored for the Zero 3. | `gitlab.evilgeniuslabs.ca/eg-projects/eglrdsk` |
+| **eglrdsk** | Our fork of Radxa's `rsdk` SDK, carrying the `cli` edition we authored for the Zero 3. GPLv3. | `github.com/EvilGeniusLabs-ca/eglrdsk` (public; dev mirror on GitLab `eg-projects/eglrdsk`) |
 
 This repo never vendors a copy of the SDK. It *points at* `eglrdsk`: `build.sh` and the
-CI `build:image` job clone `eglrdsk` at a pinned commit and run the build from there.
+CI `build:image` job clone `eglrdsk` at a pinned commit (the public GitHub URL) and run the
+build from there.
 
 ## Why `eglrdsk` is required
 
@@ -73,18 +74,22 @@ them so the kde-to-cli edition delta can never silently drop them:
 
 ## How a build resolves the fork
 
-The intended flow (still being locked into `build.sh` and CI):
+`build/build.sh` now implements this (and the CI `build:image` job runs it). In outline:
 
 ```bash
-git clone --recurse-submodules <eglrdsk-url> eglrdsk
+git clone https://github.com/EvilGeniusLabs-ca/eglrdsk.git eglrdsk
 cd eglrdsk
-git checkout <pinned-commit>          # not a moving branch
+git checkout 07c43c1                   # pinned commit (EGLRDSK_REF), not a moving branch
 npm install @devcontainers/cli
-export PATH="$PWD/src/bin:$PWD/node_modules/.bin:$PATH"
-rsdk devcon up
-rsdk build radxa-zero3 bookworm cli   # output: out/radxa-zero3_bookworm_cli/output.img
-# then compress output.img -> .img.xz for the CI artifact
+rsdk devcon up                         # builds + holds the container (backgrounded in build.sh)
+# inside the container, non-interactively:
+#   rsdk setup && make devcontainer_setup   (one-time: bdebstrap/mmdebstrap/qemu)
+#   direnv exec . rsdk build radxa-zero3 bookworm cli  -> out/.../output.img
+# then: xz output.img -> artifacts/radxa-zero3-cli-bookworm.img.xz
 ```
+
+The full devcontainer flow and its gotchas are in `rsdk-build-notes.md` ("First build:
+SUCCESS"); `build.sh` is the executable version.
 
 `build.sh` today is a deliberate failing stub that still references stock upstream; pointing
 it at `eglrdsk` and locking the exact commands is part of the remaining work below.
@@ -122,17 +127,21 @@ Hands-on work happens on the Beelink Linux box. Done:
 - Pin `eglrdsk` to a specific commit and point `build/build.sh` and the CI `build:image` job
   at the fork instead of stock upstream.
 
-## Fork visibility — resolved: `eglrdsk` is public
+## Fork visibility — resolved: public on GitHub
 
-rsdk is **GPLv3**, so our `eglrdsk` fork is GPLv3 too. Because we distribute images built
-from it (public donationware), GPLv3 requires the corresponding modified source to be
-available — so `eglrdsk` is published, not private. This also means the community can
-actually reproduce the build. The fork retains the verbatim GPLv3 `LICENSE`; our changes are
-additions to existing GPL-licensed files. (This `radxa-zero3-cli` repo stays MIT — it invokes
-rsdk rather than including its code.)
+rsdk is **GPLv3**, so our `eglrdsk` fork is GPLv3 too. Distributing images built from it
+(public donationware) requires the corresponding modified source to be publicly available.
+The GitLab instance (`gitlab.evilgeniuslabs.ca`) is **not internet-reachable**, so it cannot
+serve that purpose — public visibility there would not help the community and was blocked by
+instance/group policy anyway. So the public source lives on GitHub:
+**`github.com/EvilGeniusLabs-ca/eglrdsk`** (public). `build.sh`/CI clone it anonymously, and
+it doubles as the GPLv3 corresponding source for the distributed image. Because the build
+pins by commit SHA, the published source provably matches what built the image.
 
-To set GitLab project visibility: **Settings → General → Visibility → Public**. Optionally
-mirror to GitHub alongside this project so the source is reachable from the public release.
+The GitLab `eg-projects/eglrdsk` stays as a private dev mirror; push `eglrdsk` updates to the
+GitHub public repo whenever `EGLRDSK_REF` is bumped. The fork retains the verbatim GPLv3
+`LICENSE`; our changes are additions to existing GPL files. (This `radxa-zero3-cli` repo stays
+MIT — it invokes rsdk rather than including its code.)
 
 ## Scope: Bookworm for now
 

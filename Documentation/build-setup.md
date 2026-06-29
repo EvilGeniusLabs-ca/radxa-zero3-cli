@@ -127,6 +127,22 @@ Hands-on work happens on the Beelink Linux box. Done:
 - Pin `eglrdsk` to a specific commit and point `build/build.sh` and the CI `build:image` job
   at the fork instead of stock upstream.
 
+## Flashing the built image to an SD card (build box)
+
+The build writes a compressed image to
+`~/Projects/eglrdsk/out/radxa-zero3_bookworm_cli/output.img.xz`. To write it straight to an
+SD card without unpacking it to disk first, pipe `xzcat` into `dd`:
+
+```bash
+xzcat ~/Projects/eglrdsk/out/radxa-zero3_bookworm_cli/output.img.xz \
+  | sudo dd of=/dev/sda bs=4M conv=fsync status=progress
+```
+
+- **Check the target device first.** `/dev/sda` is an example — run `lsblk` and confirm the
+  card's device node before running `dd`. Writing to the wrong device destroys it.
+- `conv=fsync` flushes the write before `dd` exits; `status=progress` shows throughput.
+- `sync` after it returns is cheap insurance before pulling the card.
+
 ## Fork visibility — resolved: public on GitHub
 
 rsdk is **GPLv3**, so our `eglrdsk` fork is GPLv3 too. Distributing images built from it

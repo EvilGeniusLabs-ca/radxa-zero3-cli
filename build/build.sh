@@ -15,10 +15,16 @@ PRODUCT="${PRODUCT:-radxa-zero3}"
 SUITE="${SUITE:-bookworm}"        # bookworm only for now; trixie later
 EDITION="${EDITION:-cli}"
 
+# Image version: derived from git tags (SemVer vX.Y.Z), the single source of truth.
+# On a tagged commit -> "v0.1.0"; between tags -> "v0.1.0-3-gabc1234"; no tags -> short
+# sha. Captured here, before we cd into the eglrdsk clone, so it describes THIS repo.
+# In CI the tag checkout makes `git describe` return exactly the tag.
+VERSION="${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}"
+
 # Pinned GPLv3 fork of rsdk (public GitHub mirror — anonymous clone, also the GPLv3
 # source for distributed images). Bump EGLRDSK_REF to move the build forward.
 EGLRDSK_URL="${EGLRDSK_URL:-https://github.com/EvilGeniusLabs-ca/eglrdsk.git}"
-EGLRDSK_REF="${EGLRDSK_REF:-07c43c1}"   # zero3-cli @ AIC8800 pin; hardware-validated 2026-06-22
+EGLRDSK_REF="${EGLRDSK_REF:-3b36e38}"   # zero3-cli @ ssh-enable + host-key regen + tzdata
 EGLRDSK_DIR="${EGLRDSK_DIR:-$PWD/eglrdsk}"   # fresh checkout by default; point at an existing clone to reuse
 ARTIFACTS="${ARTIFACTS:-$PWD/artifacts}"
 
@@ -66,7 +72,7 @@ devcontainer exec --workspace-folder "$PWD" bash -c '
 OUT="$PWD/out/${PRODUCT}_${SUITE}_${EDITION}/output.img"
 [ -f "$OUT" ] || { echo "Build did not produce $OUT" >&2; exit 1; }
 mkdir -p "$ARTIFACTS"
-ART="$ARTIFACTS/radxa-zero3-${EDITION}-${SUITE}.img.xz"
+ART="$ARTIFACTS/radxa-zero3-${EDITION}-${SUITE}-${VERSION}.img.xz"
 echo ">> Compressing -> $ART"
 xz -T0 -c "$OUT" > "$ART"
 ls -lh "$ART"

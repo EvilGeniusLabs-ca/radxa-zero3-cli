@@ -28,6 +28,13 @@ EGLRDSK_REF="${EGLRDSK_REF:-3b36e38}"   # zero3-cli @ ssh-enable + host-key rege
 EGLRDSK_DIR="${EGLRDSK_DIR:-$PWD/eglrdsk}"   # fresh checkout by default; point at an existing clone to reuse
 ARTIFACTS="${ARTIFACTS:-$PWD/artifacts}"
 
+# Build flags. --no-cache forces a full rootfs rebuild every run. This is the correct
+# default for a release builder: rsdk otherwise reuses a cached out/.../rootfs.tar and
+# silently SKIPS the package install + customize-hooks, so edition changes (packages,
+# host-key/ssh/boot hooks) never reach the image. Correctness over the ~20 min saved.
+# Override with BUILD_FLAGS="" only for a throwaway image-gen-only iteration.
+BUILD_FLAGS="${BUILD_FLAGS:---no-cache}"
+
 # 1. Fetch the SDK at the pinned commit.
 if [ ! -d "$EGLRDSK_DIR/.git" ]; then
   git clone "$EGLRDSK_URL" "$EGLRDSK_DIR"
@@ -65,7 +72,7 @@ devcontainer exec --workspace-folder "$PWD" bash -c '
   cd '"$WS"'
   command -v bdebstrap >/dev/null 2>&1 || { rsdk setup && make devcontainer_setup; }
   direnv allow . >/dev/null 2>&1 || true
-  direnv exec . rsdk build '"$PRODUCT $SUITE $EDITION"'
+  direnv exec . rsdk build '"$BUILD_FLAGS $PRODUCT $SUITE $EDITION"'
 '
 
 # 4. Compress the image into the CI artifact.

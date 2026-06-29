@@ -70,9 +70,16 @@ devcontainer exec --workspace-folder "$PWD" bash -c '
   set -euo pipefail
   export PATH=$HOME/.nix-profile/bin:$PATH
   cd '"$WS"'
-  command -v bdebstrap >/dev/null 2>&1 || { rsdk setup && make devcontainer_setup; }
   direnv allow . >/dev/null 2>&1 || true
-  direnv exec . rsdk build '"$BUILD_FLAGS $PRODUCT $SUITE $EDITION"'
+  # Provision AND build inside the same direnv context: rsdk/make/bdebstrap only exist
+  # once the devenv is loaded. Running the bdebstrap check outside direnv fails with
+  # "rsdk: command not found", so a fresh devcontainer never gets the toolchain and a
+  # --no-cache rootfs build dies on "bdebstrap: command not found".
+  direnv exec . bash -c "
+    set -euo pipefail
+    command -v bdebstrap >/dev/null 2>&1 || { rsdk setup && make devcontainer_setup; }
+    rsdk build '"$BUILD_FLAGS $PRODUCT $SUITE $EDITION"'
+  "
 '
 
 # 4. Compress the image into the CI artifact.

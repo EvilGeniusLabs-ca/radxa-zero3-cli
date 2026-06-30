@@ -8,15 +8,25 @@
 # bytes that make the SD boot. After this, power off, remove the SD, and the board
 # boots from eMMC; first boot regenerates SSH host keys + machine-id (unique per unit).
 #
-#   sudo ./install-to-emmc.sh [options] <image.img[.xz]>
+#   sudo ./install-to-emmc.sh [options] [image.img[.xz]]
+#
+# With an image argument, that file is used. With NO argument, the script checks for
+# connectivity to GitHub and downloads the latest released image for the chosen suite
+# from the public repo, then installs that.
 #
 # Options:
-#   -y, --yes        Skip the interactive confirmation (for provisioning automation).
+#   -y, --yes        Skip the interactive wipe confirmation (for provisioning automation).
 #       --erase-boot Also zero the eMMC boot0/boot1 hardware partitions. Off by default.
 #                    Use if a stale bootloader in boot0 wins the boot-priority race and
 #                    the board won't boot from the freshly written user area.
 #       --no-grow    Don't grow the rootfs here; let first-boot growroot expand it.
 #   -h, --help       This help.
+#
+# Environment:
+#   GH_REPO        GitHub repo for the latest-image download
+#                  (default EvilGeniusLabs-ca/radxa-zero3-cli).
+#   SUITE          Debian suite to match in the release assets (default bookworm).
+#   DOWNLOAD_DIR   Where a downloaded image is staged (default /var/tmp).
 #
 # Generic, public-safe helper. GlyphDeck-specific provisioning (payloads, app install)
 # does NOT belong here — that stays in the private device layer.
@@ -27,8 +37,56 @@ ERASE_BOOT=0
 GROW=1
 IMAGE=""
 
+GH_REPO="${GH_REPO:-EvilGeniusLabs-ca/radxa-zero3-cli}"
+SUITE="${SUITE:-bookworm}"
+DOWNLOAD_DIR="${DOWNLOAD_DIR:-/var/tmp}"
+DOWNLOADED_FILE=""        # set when we download, so we can clean it up on success
+
 die() { echo "ERROR: $*" >&2; exit 1; }
 usage() { sed -n '2,/^set -euo/p' "$0" | sed 's/^# \{0,1\}//; /^set -euo/d'; exit "${1:-0}"; }
+
+# --- HTTP helpers (curl preferred, wget fallback) ---
+http_get() {  # $1=url -> stdout
+    if command -v curl >/dev/null 2>&1; then curl -fsSL --connect-timeout 10 --retry 2 "$1"
+    elif command -v wget >/dev/null 2>&1; then wget -qO- --timeout=10 "$1"
+    else die "neither curl nor wget is available to reach GitHub."; fi
+}
+http_download() {  # $1=url $2=dest
+    if command -v curl >/dev/null 2>&1; then curl -fL --connect-timeout 10 --retry 2 -o "$2" "$1"
+    elif command -v wget >/dev/null 2>&1; then wget --timeout=10 -O "$2" "$1"
+    else die "neither curl nor wget is available to download the image."; fi
+}
+
+# --- Resolve the latest released image from GitHub into $IMAGE ---
+fetch_latest_image() {
+    local api="https://api.github.com/repos/${GH_REPO}/releases/latest"
+    echo ">> No image given — looking up the latest ${SUITE} image from ${GH_REPO}..." >&2
+
+    # Connectivity: the GitHub API must be reachable before we promise a download.
+    if ! http_get "https://api.github.com" >/dev/null 2>&1; then
+        die "no connectivity to GitHub (api.github.com unreachable). Connect to a network, or pass an image file."
+    fi
+
+    local json url name dest
+    json="$(http_get "$api")" || die "could not query the latest release ($api)."
+    # Pick the .img.xz asset whose name carries the chosen suite.
+    url="$(printf '%s\n' "$json" \
+        | grep -oE '"browser_download_url":[[:space:]]*"[^"]+\.img\.xz"' \
+        | sed -E 's/.*"(https[^"]+)".*/\1/' \
+        | grep -- "-${SUITE}-" \
+        | head -n1 || true)"
+    [ -n "$url" ] || die "no ${SUITE} .img.xz asset in the latest release of ${GH_REPO}. (Has a release been published?)"
+
+    name="$(basename "$url")"
+    dest="${DOWNLOAD_DIR%/}/$name"
+    mkdir -p "$DOWNLOAD_DIR"
+    echo ">> Latest ${SUITE} image: $name" >&2
+    echo ">> Downloading -> $dest" >&2
+    http_download "$url" "$dest" || die "download failed: $url"
+    [ -s "$dest" ] || die "downloaded file is empty: $dest"
+    DOWNLOADED_FILE="$dest"
+    IMAGE="$dest"
+}
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -43,8 +101,6 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(id -u)" -eq 0 ] || die "must run as root (sudo)."
-[ -n "$IMAGE" ]       || die "no image given. See --help."
-[ -r "$IMAGE" ]       || die "image not readable: $IMAGE"
 
 # --- Identify the device we booted from (must NOT be the target) ---
 root_src="$(findmnt -no SOURCE / || true)"
@@ -55,7 +111,8 @@ root_disk="/dev/$root_disk"
 
 # --- Identify the eMMC: the mmcblk disk that exposes a boot0 hardware partition ---
 # (SD cards have no boot0/boot1; the onboard eMMC does. This is independent of whether
-#  the eMMC enumerates as mmcblk0 or mmcblk1.)
+#  the eMMC enumerates as mmcblk0 or mmcblk1.) Done before any download so a board with
+#  no eMMC fails fast instead of pulling ~700 MB first.
 EMMC=""
 for boot in /dev/mmcblk*boot0; do
     [ -e "$boot" ] || continue
@@ -65,6 +122,13 @@ done
 [ -n "$EMMC" ]            || die "no eMMC found (no /dev/mmcblk*boot0). Is this a Zero 3 with eMMC?"
 [ "$EMMC" != "$root_disk" ] || die "eMMC ($EMMC) is the device we booted from — refusing. Boot from the SD card."
 [ -b "$EMMC" ]           || die "$EMMC is not a block device."
+
+# --- Resolve the image: use the one passed, else download the latest release ---
+if [ -n "$IMAGE" ]; then
+    [ -r "$IMAGE" ] || die "image not readable: $IMAGE"
+else
+    fetch_latest_image    # sets IMAGE (+ DOWNLOADED_FILE for cleanup on success)
+fi
 
 emmc_size="$(lsblk -dno SIZE "$EMMC" 2>/dev/null | tr -d ' ')"
 emmc_model="$(lsblk -dno MODEL "$EMMC" 2>/dev/null | sed 's/ *$//')"
@@ -76,11 +140,11 @@ cat <<EOF
   Booted from  : $root_disk
   Erase boot0/1: $([ "$ERASE_BOOT" = 1 ] && echo yes || echo no)
 
-  ALL DATA ON $EMMC WILL BE DESTROYED.
+  ALL DATA ON $EMMC WILL BE WIPED.
 EOF
 
 if [ "$ASSUME_YES" != 1 ]; then
-    printf '  Type the target device path to confirm (%s): ' "$EMMC"
+    printf '  This will WIPE the eMMC. Type the target device path to confirm (%s): ' "$EMMC"
     read -r reply
     [ "$reply" = "$EMMC" ] || die "confirmation did not match — aborted."
 fi
@@ -140,4 +204,11 @@ if [ "$GROW" = 1 ]; then
 fi
 
 sync
+
+# --- Clean up a downloaded image (only reached on success; kept on failure for retry) ---
+if [ -n "$DOWNLOADED_FILE" ]; then
+    echo ">> Removing downloaded image $DOWNLOADED_FILE"
+    rm -f "$DOWNLOADED_FILE"
+fi
+
 echo ">> Done. Power off, remove the SD card, and boot from eMMC."

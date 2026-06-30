@@ -33,7 +33,7 @@ build:image:
     SUITE: "bookworm"            # bookworm now; trixie later
     EDITION: "cli"
     # Pinned GPLv3 rsdk fork the build is cut from (hardware-validated). Bump to advance.
-    EGLRDSK_REF: "3b36e38"
+    EGLRDSK_REF: "95e4d43"
   # The runner must provide Docker (rsdk drives builds through devcontainers), plus git,
   # npm and xz. build/build.sh clones the pinned eglrdsk fork, brings the devcontainer up,
   # builds inside it, and writes artifacts/*.img.xz. First run pulls a Nix toolchain (slow).

@@ -50,16 +50,30 @@ command -v devcontainer >/dev/null 2>&1 || npm install @devcontainers/cli
 # Container-side workspace path (devcontainer mounts the parent at /workspaces).
 WS="/workspaces/$(basename "$EGLRDSK_DIR")"
 
-# 2. Bring the devcontainer up. `rsdk devcon up` stays attached (keep-alive loop), so
-#    run it backgrounded and wait until it accepts an exec.
+# 2. Bring up the devcontainer. `rsdk devcon up` is `devcontainer up
+#    --remove-existing-container`, and that command ATTACHES to the container's keep-alive
+#    loop, so it NEVER returns — it must run backgrounded while we poll for readiness.
+#    Race hazard (broke reused runners): --remove-existing-container tears down a
+#    pre-existing container, and a naive poll can pass against that old container in the
+#    instant before it's removed; the build then execs into the now-gone container and
+#    dies with "Dev container not found". Fix: remove any stale container for THIS
+#    workspace ourselves first, so the only container the poll can ever see is the fresh
+#    one rsdk creates. (A truly fresh CI runner has nothing to remove — harmless no-op.)
+echo ">> Removing any stale devcontainer for this workspace..."
+docker ps -aq --filter "label=devcontainer.local_folder=$PWD" | xargs -r docker rm -f >/dev/null 2>&1 || true
+
 echo ">> Bringing up devcontainer..."
 rsdk devcon up >/tmp/eglrdsk-devcon-up.log 2>&1 &
+devcon_pid=$!
 ready=0
-for _ in $(seq 1 120); do
+for _ in $(seq 1 180); do
   if devcontainer exec --workspace-folder "$PWD" true >/dev/null 2>&1; then ready=1; break; fi
+  # `rsdk devcon up` normally blocks forever; if its PID is gone it errored — fail fast
+  # instead of polling for the full timeout.
+  kill -0 "$devcon_pid" 2>/dev/null || break
   sleep 5
 done
-[ "$ready" = 1 ] || { echo "devcontainer did not become ready" >&2; cat /tmp/eglrdsk-devcon-up.log >&2; exit 1; }
+[ "$ready" = 1 ] || { echo "devcontainer did not become ready" >&2; tail -n 30 /tmp/eglrdsk-devcon-up.log >&2; exit 1; }
 
 # 3. Provision the build toolchain (bdebstrap/mmdebstrap/qemu + arm64 cross deps;
 #    idempotent — skipped if already present) and build, inside the container.

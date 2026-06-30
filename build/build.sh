@@ -24,7 +24,7 @@ VERSION="${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo d
 # Pinned GPLv3 fork of rsdk (public GitHub mirror — anonymous clone, also the GPLv3
 # source for distributed images). Bump EGLRDSK_REF to move the build forward.
 EGLRDSK_URL="${EGLRDSK_URL:-https://github.com/EvilGeniusLabs-ca/eglrdsk.git}"
-EGLRDSK_REF="${EGLRDSK_REF:-95e4d43}"   # zero3-cli @ ssh-enable + host-key regen + tzdata
+EGLRDSK_REF="${EGLRDSK_REF:-95e4d43}"   # zero3-cli @ tzdata + boot fix (rsetup owns ssh)
 EGLRDSK_DIR="${EGLRDSK_DIR:-$PWD/eglrdsk}"   # fresh checkout by default; point at an existing clone to reuse
 ARTIFACTS="${ARTIFACTS:-$PWD/artifacts}"
 

@@ -50,30 +50,28 @@ command -v devcontainer >/dev/null 2>&1 || npm install @devcontainers/cli
 # Container-side workspace path (devcontainer mounts the parent at /workspaces).
 WS="/workspaces/$(basename "$EGLRDSK_DIR")"
 
-# 2. Bring up the devcontainer. `rsdk devcon up` is `devcontainer up
-#    --remove-existing-container`, and that command ATTACHES to the container's keep-alive
-#    loop, so it NEVER returns — it must run backgrounded while we poll for readiness.
-#    Race hazard (broke reused runners): --remove-existing-container tears down a
-#    pre-existing container, and a naive poll can pass against that old container in the
-#    instant before it's removed; the build then execs into the now-gone container and
-#    dies with "Dev container not found". Fix: remove any stale container for THIS
-#    workspace ourselves first, so the only container the poll can ever see is the fresh
-#    one rsdk creates. (A truly fresh CI runner has nothing to remove — harmless no-op.)
-echo ">> Removing any stale devcontainer for this workspace..."
-docker ps -aq --filter "label=devcontainer.local_folder=$PWD" | xargs -r docker rm -f >/dev/null 2>&1 || true
+# The devcontainer runs as a non-root user (vscode, uid 1000) and writes into the
+# bind-mounted workspace (package-lock.json, .devenv, build outputs). In CI this script
+# runs as root and the checkout is root-owned, so that user can't write -> EACCES. (On
+# the Beelink host it never bites: build.sh runs as the uid-1000 user that matches
+# vscode.) Open the tree up so the container user can write.
+chmod -R a+rwX "$EGLRDSK_DIR"
 
+# 2. Bring up the devcontainer. We call @devcontainers/cli directly rather than
+#    `rsdk devcon up`: rsdk's wrapper refuses to run from inside a container
+#    ("Already inside of container."), and in CI this script runs inside the
+#    docker:27-dind job container. `devcontainer up` talks to the in-container Docker
+#    daemon, and because that daemon shares this container's filesystem the workspace
+#    bind-mount resolves correctly. --remove-existing-container clears any stale
+#    container for this workspace first. (rsdk's wrapper is just this command plus a
+#    blocking keep-alive; the plain CLI returns once the container is up, so no
+#    background-and-poll dance is needed.)
 echo ">> Bringing up devcontainer..."
-rsdk devcon up >/tmp/eglrdsk-devcon-up.log 2>&1 &
-devcon_pid=$!
-ready=0
-for _ in $(seq 1 180); do
-  if devcontainer exec --workspace-folder "$PWD" true >/dev/null 2>&1; then ready=1; break; fi
-  # `rsdk devcon up` normally blocks forever; if its PID is gone it errored — fail fast
-  # instead of polling for the full timeout.
-  kill -0 "$devcon_pid" 2>/dev/null || break
-  sleep 5
-done
-[ "$ready" = 1 ] || { echo "devcontainer did not become ready" >&2; tail -n 30 /tmp/eglrdsk-devcon-up.log >&2; exit 1; }
+devcontainer up --workspace-folder "$PWD" --remove-existing-container
+
+# Sanity-check we can exec into it before the long build.
+devcontainer exec --workspace-folder "$PWD" true \
+  || { echo "devcontainer did not come up" >&2; exit 1; }
 
 # 3. Provision the build toolchain (bdebstrap/mmdebstrap/qemu + arm64 cross deps;
 #    idempotent — skipped if already present) and build, inside the container.

@@ -21,11 +21,23 @@ stages:
   - release
 
 # --- Build the CLI image with rsdk -------------------------------------------
-# rsdk uses devcontainers/Docker, so this needs the privileged Docker runner.
+# rsdk uses devcontainers/Docker, so this needs privileged Docker. We run the
+# Docker daemon INSIDE this job container (docker:27-dind + dockerd in
+# before_script) rather than as a separate `docker:dind` service: build.sh brings
+# up a devcontainer and bind-mounts the workspace into it, and those mounts only
+# resolve if the daemon shares a filesystem with the checkout. A dind *service* is
+# a separate FS, so the mounts would come up empty.
+#
+# NOTE: this builds an arm64 rootfs on an x86_64 runner via qemu user emulation
+# (see the tonistiigi/binfmt step), which is ~5-20x slower than native. The whole
+# build runs ~60-90 min; hence timeout: 3h. A native arm64 runner would cut this
+# dramatically and let the timeout come back down.
 build:image:
   stage: build
+  timeout: 3h                    # qemu-emulated arm64 rootfs + initramfs exceeds the 1h default
+  image: docker:27-dind
   tags:
-    - dind                       # the privileged Docker-in-Docker runner (Runner #2)
+    - dind                       # the privileged Docker-in-Docker runner (#6, instance)
   rules:
     - if: '$CI_COMMIT_TAG'
   variables:
@@ -34,11 +46,28 @@ build:image:
     EDITION: "cli"
     # Pinned GPLv3 rsdk fork the build is cut from (hardware-validated). Bump to advance.
     EGLRDSK_REF: "95e4d43"
-  # The runner must provide Docker (rsdk drives builds through devcontainers), plus git,
-  # npm and xz. build/build.sh clones the pinned eglrdsk fork, brings the devcontainer up,
-  # builds inside it, and writes artifacts/*.img.xz. First run pulls a Nix toolchain (slow).
+    # Talk to the daemon we start below over the local unix socket. Forced at job scope
+    # because the executor otherwise injects DOCKER_HOST=tcp://docker:2375 (a dind-service
+    # alias) which points at a daemon that does not exist in the in-container setup.
+    DOCKER_HOST: "unix:///var/run/docker.sock"
+    DOCKER_TLS_CERTDIR: ""       # no TLS for the local socket
+  before_script:
+    # docker:27-dind is Alpine and ships the docker CLI + dockerd but not the tools
+    # build.sh needs. git/npm drive the eglrdsk clone + @devcontainers/cli; xz packs
+    # the image artifact.
+    - apk add --no-cache bash git npm xz
+    # Start the in-container Docker daemon (privileged runner required) on the unix
+    # socket and wait for it to accept connections.
+    - dockerd-entrypoint.sh dockerd --host=unix:///var/run/docker.sock >/tmp/dockerd.log 2>&1 &
+    - for i in $(seq 1 30); do docker info >/dev/null 2>&1 && break; sleep 1; done
+    - docker info >/dev/null || { echo "dockerd did not start"; cat /tmp/dockerd.log 2>/dev/null; exit 1; }
+    # Register qemu-user-static (arm64) in the kernel's binfmt_misc with the F flag so the
+    # devcontainer's mmdebstrap can bootstrap an arm64 rootfs on this x86_64 host. binfmt is
+    # kernel-global, so registering from this privileged job reaches the nested devcontainer.
+    - docker run --privileged --rm tonistiigi/binfmt --install arm64
+  # build/build.sh clones the pinned eglrdsk fork, brings the devcontainer up, builds
+  # inside it, and writes artifacts/*.img.xz. First run pulls a Nix toolchain (slow).
   script:
-    - command -v git npm docker xz >/dev/null || (apt-get update && apt-get install -y git npm docker.io xz-utils)
     - bash build/build.sh
   artifacts:
     name: "radxa-zero3-$EDITION-$SUITE-$CI_COMMIT_TAG"
